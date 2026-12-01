@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: abc-erp-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: abc_erp
+      POSTGRES_PASSWORD: abc_erp_password
+      POSTGRES_DB: action_builders_erp
+    ports:
+      - "5432:5432"
+    volumes:
+      - abc_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U abc_erp -d action_builders_erp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  abc_pg_data:

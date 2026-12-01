@@ -1,0 +1,93 @@
+name: CI Quality & Security Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-qa:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: abc_erp
+          POSTGRES_PASSWORD: abc_erp_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U abc_erp -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest-cov==6.0.0
+
+      - name: Run database migration & pytest suite
+        env:
+          DATABASE_URL: postgresql+psycopg://abc_erp:abc_erp_password@localhost:5432/action_builders_erp_test
+          APP_ENV: testing
+          AUTO_CREATE_TABLES: "false"
+        run: pytest -v --cov=app --cov-report=term-missing
+
+  frontend-qa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Run frontend unit & component tests
+        run: npm test
+
+      - name: Build Next.js standalone bundle
+        env:
+          NEXT_PUBLIC_API_URL: ""
+        run: npm run build
+
+  container-smoke:
+    needs: [backend-qa, frontend-qa]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate production Docker Compose schema
+        run: docker compose --env-file .env.example -f docker-compose.prod.yml config --quiet
+
+      - name: Build production container images
+        run: docker compose --env-file .env.example -f docker-compose.prod.yml build

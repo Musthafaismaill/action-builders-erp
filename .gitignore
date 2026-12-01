@@ -1,0 +1,40 @@
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+
+# Uploads & Local Test Artifacts
+backend/uploads/
+backend/test_uploads/
+uploads/
+test_uploads/
+
+# Node / Next.js Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/playwright-report/
+frontend/test-results/
+frontend/coverage/
+frontend/*.tsbuildinfo
+frontend/next-env.d.ts
+
+# Backups, Logs & OS Files
+*.dump
+*.sql.gz
+*.tar.gz
+*.log
+.DS_Store
+Thumbs.db
+.vscode/

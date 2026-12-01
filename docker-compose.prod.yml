@@ -1,0 +1,97 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: abc-erp-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-abc_erp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-action_builders_erp}
+    volumes:
+      - abc_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-abc_erp} -d ${POSTGRES_DB:-action_builders_erp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - internal
+
+  backend:
+    build:
+      context: ./backend
+    container_name: abc-erp-backend
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-abc_erp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-action_builders_erp}
+      JWT_SECRET: ${JWT_SECRET:?Set a 32+ char JWT_SECRET in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://erp.actionbuilders.ae}
+      INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@actionbuilders.ae}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Set INITIAL_ADMIN_PASSWORD in .env}
+      INITIAL_ADMIN_NAME: ${INITIAL_ADMIN_NAME:-Action Builders Admin}
+      SEED_DEMO_DATA: "false"
+      AUTO_CREATE_TABLES: "false"
+      ALLOW_PM_SELF_APPROVAL: ${ALLOW_PM_SELF_APPROVAL:-false}
+      UPLOAD_DIR: /app/uploads
+      MAX_UPLOAD_MB: 10
+      UVICORN_WORKERS: 2
+      FORWARDED_ALLOW_IPS: 172.16.0.0/12,10.0.0.0/8,127.0.0.1
+    volumes:
+      - abc_uploads:/app/uploads
+    networks:
+      - internal
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ""
+    container_name: abc-erp-frontend
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      - backend
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: abc-erp-caddy
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      - frontend
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ERP_DOMAIN: ${ERP_DOMAIN:-erp.actionbuilders.ae}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+
+volumes:
+  abc_pg_data:
+  abc_uploads:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    driver: bridge
