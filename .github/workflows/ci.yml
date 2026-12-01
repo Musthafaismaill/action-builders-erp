@@ -48,7 +48,7 @@ jobs:
           DATABASE_URL: postgresql+psycopg://abc_erp:abc_erp_password@localhost:5432/action_builders_erp_test
           APP_ENV: testing
           AUTO_CREATE_TABLES: "false"
-        run: pytest -v --cov=app --cov-report=term-missing
+        run: python -m pytest -v --cov=app --cov-report=term-missing
 
   frontend-qa:
     runs-on: ubuntu-latest
@@ -59,10 +59,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node 20
+      - name: Set up Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
