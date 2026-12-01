@@ -116,6 +116,6 @@ app.include_router(_mount_domain_routers("/api", include_in_schema=False))
 def prometheus_metrics(db: Session = Depends(get_db)):
     db_ok = _check_database_ready(db)
     return PlainTextResponse(
-        metrics_registry.render_prometheus(db_ok),
+        metrics_registry.render_prometheus(db_ok, db=db),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )

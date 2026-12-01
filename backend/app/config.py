@@ -6,6 +6,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 logger = logging.getLogger("abc_erp.config")
 
 _PLACEHOLDER_MARKERS = ("change-me", "change-in-prod", "replace-with")
+_VALID_APP_ENVS = {"development", "testing", "staging", "production"}
+_NON_PROD_ENVS = {"development", "testing"}
 
 
 def _is_weak_or_placeholder_secret(secret: str) -> bool:
@@ -62,8 +64,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_security_and_defaults(self) -> "Settings":
-        env = self.APP_ENV.lower()
-        if env in {"production", "staging"}:
+        env = self.APP_ENV.strip().lower()
+        if env not in _VALID_APP_ENVS:
+            raise RuntimeError(
+                f"Security error: invalid APP_ENV '{self.APP_ENV}'. Expected one of: development, testing, staging, production."
+            )
+        self.APP_ENV = env
+        if env not in _NON_PROD_ENVS:
             self.validate_production_safety()
         elif not self.JWT_SECRET.strip():
             # Avoid shipping a static known secret in source code; generate per-process dev key.
@@ -74,7 +81,7 @@ class Settings(BaseSettings):
         return self
 
     def validate_production_safety(self):
-        if self.APP_ENV.lower() in {"production", "staging"}:
+        if self.APP_ENV.strip().lower() not in _NON_PROD_ENVS:
             if not self.JWT_SECRET.strip() or _is_weak_or_placeholder_secret(self.JWT_SECRET):
                 raise RuntimeError("Security error: JWT_SECRET must be set to a strong non-placeholder secret (32+ chars).")
             if self.INITIAL_ADMIN_PASSWORD == "Admin@123":

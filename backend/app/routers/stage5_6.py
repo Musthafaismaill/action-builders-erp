@@ -189,6 +189,10 @@ def create_reconciliation(
 ):
     ensure_project_editable(db, payload.project_id, actor)
     mat = ensure_active_master(db, Material, payload.material_id, "Material")
+    if payload.work_order_id is not None:
+        wo = db.get(WorkOrder, payload.work_order_id)
+        if not wo or wo.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="Work Order does not belong to target project")
 
     accounted = payload.consumed_qty + payload.returned_qty + payload.waste_qty + payload.damage_qty
     variance_qty = round(payload.issued_qty - accounted, 3)
@@ -322,6 +326,27 @@ def list_supplier_invoices(
     return paginate_select(request, response, db, q, page)
 
 
+_VALID_PDC_STATUSES = {"PENDING", "CLEARED", "BOUNCED"}
+
+
+def _resolve_invoice_project_id(db: Session, inv: SupplierInvoice) -> int | None:
+    if inv.po_id:
+        po = db.get(PurchaseOrder, inv.po_id)
+        if po:
+            return po.project_id
+    if inv.grn_id:
+        grn = db.get(Grn, inv.grn_id)
+        if grn:
+            return grn.project_id
+    if inv.certificate_id:
+        cert = db.get(SubcontractCertificate, inv.certificate_id)
+        if cert:
+            sc = db.get(Subcontract, cert.subcontract_id)
+            if sc:
+                return sc.project_id
+    return None
+
+
 @router.post("/supplier-invoices")
 def create_supplier_invoice(
     payload: CreateSupplierInvoiceIn,
@@ -339,15 +364,29 @@ def create_supplier_invoice(
         grn = db.get(Grn, payload.grn_id)
         if not po or not grn or grn.po_id != po.po_id or grn.status == "REJECTED_QUARANTINED":
             raise HTTPException(status_code=400, detail="3-Way Match Failed: GRN must belong to the LPO and have accepted stock.")
+        if po.supplier_id != payload.supplier_id:
+            raise HTTPException(status_code=400, detail="3-Way Match Failed: LPO supplier does not match invoice supplier.")
         ensure_project_editable(db, po.project_id, actor)
-    elif payload.po_id:
-        po = db.get(PurchaseOrder, payload.po_id)
-        if po:
+    else:
+        if not payload.po_id and not payload.certificate_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Non-stock supplier invoice must reference a Purchase Order (po_id) or Subcontract Certificate (certificate_id).",
+            )
+        if payload.po_id:
+            po = db.get(PurchaseOrder, payload.po_id)
+            if not po:
+                raise HTTPException(status_code=404, detail="Purchase Order not found")
+            if po.supplier_id != payload.supplier_id:
+                raise HTTPException(status_code=400, detail="Purchase Order supplier does not match invoice supplier.")
             ensure_project_editable(db, po.project_id, actor)
-    elif payload.certificate_id:
-        cert = db.get(SubcontractCertificate, payload.certificate_id)
-        sc = db.get(Subcontract, cert.subcontract_id) if cert else None
-        if sc:
+        if payload.certificate_id:
+            cert = db.get(SubcontractCertificate, payload.certificate_id)
+            sc = db.get(Subcontract, cert.subcontract_id) if cert else None
+            if not cert or not sc:
+                raise HTTPException(status_code=404, detail="Subcontract Certificate not found")
+            if sc.supplier_id != payload.supplier_id:
+                raise HTTPException(status_code=400, detail="Subcontract supplier does not match invoice supplier.")
             ensure_project_editable(db, sc.project_id, actor)
 
     vat = round(payload.subtotal_ex_vat * 0.05, 2)
@@ -495,10 +534,22 @@ def create_payment(
     db: Session = Depends(get_db),
     actor: User = Depends(require_roles("FINANCE", "MANAGEMENT_APPROVER")),
 ):
+    if payload.pdc_clearance_status not in _VALID_PDC_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid pdc_clearance_status. Expected PENDING, CLEARED, or BOUNCED.")
     if payload.ipc_id:
         ipc = db.get(ClientIpc, payload.ipc_id)
-        if ipc:
-            ensure_project_editable(db, ipc.project_id, actor)
+        if not ipc:
+            raise HTTPException(status_code=404, detail="Client IPC not found")
+        ensure_project_editable(db, ipc.project_id, actor)
+    if payload.invoice_id:
+        inv = db.get(SupplierInvoice, payload.invoice_id)
+        if not inv:
+            raise HTTPException(status_code=404, detail="Supplier Invoice not found")
+        if payload.supplier_id is not None and inv.supplier_id != payload.supplier_id:
+            raise HTTPException(status_code=400, detail="Supplier Invoice does not match payment supplier.")
+        inv_pid = _resolve_invoice_project_id(db, inv)
+        if inv_pid is not None:
+            ensure_project_editable(db, inv_pid, actor)
     pv = PaymentVoucher(**payload.model_dump(), status="SETTLED")
     db.add(pv)
     if payload.ipc_id and payload.direction == "INCOMING":
@@ -520,9 +571,21 @@ def clear_pdc_payment(
     db: Session = Depends(get_db),
     actor: User = Depends(require_roles("FINANCE", "MANAGEMENT_APPROVER")),
 ):
+    if status not in _VALID_PDC_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid PDC status. Expected PENDING, CLEARED, or BOUNCED.")
     pv = db.get(PaymentVoucher, payment_id)
     if not pv:
         raise HTTPException(status_code=404, detail="Payment Voucher not found")
+    if pv.ipc_id:
+        ipc = db.get(ClientIpc, pv.ipc_id)
+        if ipc:
+            ensure_project_editable(db, ipc.project_id, actor)
+    if pv.invoice_id:
+        inv = db.get(SupplierInvoice, pv.invoice_id)
+        if inv:
+            inv_pid = _resolve_invoice_project_id(db, inv)
+            if inv_pid is not None:
+                ensure_project_editable(db, inv_pid, actor)
     pv.pdc_clearance_status = status
     record_audit_event(db, actor.user_id, f"PDC_{status}", "PAYMENT_VOUCHER", pv.payment_id, None, pv)
     db.commit()

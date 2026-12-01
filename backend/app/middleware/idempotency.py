@@ -11,7 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.config import settings
 from app.database import SessionLocal
 
-_VALID_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_VALID_KEY_RE = re.compile(r"^[A-Za-z0-9._:/+=~-]{1,128}$")
 _MUTATION_METHODS = {"POST", "PUT", "PATCH"}
 _EXEMPT_SUFFIXES = {"/org/login", "/org/change-password", "/files/upload"}
 _TTL_HOURS = 24
@@ -202,16 +202,43 @@ class IdempotencyMiddleware:
             await self.app(scope, receive, send)
             return
 
-        chunks: list[bytes] = []
-        while True:
-            msg = await receive()
-            if msg["type"] == "http.request":
-                chunks.append(msg.get("body", b""))
-                if not msg.get("more_body", False):
+        max_bytes = settings.MAX_JSON_BODY_MB * 1024 * 1024
+        disconnected = False
+        cached_body = scope.get("_abc_cached_body")
+        if cached_body is not None:
+            full_body = bytes(cached_body)
+        elif scope.get("_abc_body_consumed"):
+            err = json.dumps({"detail": "Request body stream has already been consumed."}).encode("utf-8")
+            await _send_json(send, 500, err)
+            return
+        else:
+            chunks: list[bytes] = []
+            total_bytes = 0
+            body_complete = False
+            while True:
+                msg = await receive()
+                if msg["type"] == "http.request":
+                    chunk = msg.get("body", b"")
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        err = json.dumps(
+                            {"detail": f"Request body exceeds {settings.MAX_JSON_BODY_MB} MB limit."}
+                        ).encode("utf-8")
+                        await _send_json(send, 413, err)
+                        return
+                    chunks.append(chunk)
+                    if not msg.get("more_body", False):
+                        body_complete = True
+                        break
+                elif msg["type"] == "http.disconnect":
+                    disconnected = True
                     break
-            elif msg["type"] == "http.disconnect":
-                break
-        full_body = b"".join(chunks)
+            if disconnected and not body_complete:
+                return
+            full_body = b"".join(chunks)
+            scope["_abc_body_consumed"] = True
+            scope["_abc_cached_body"] = full_body
+
         req_hash = hashlib.sha256(full_body).hexdigest()
         canonical_path = _canonical_api_path(path)
 
@@ -243,6 +270,8 @@ class IdempotencyMiddleware:
             if not body_sent:
                 body_sent = True
                 return {"type": "http.request", "body": full_body, "more_body": False}
+            if disconnected:
+                return {"type": "http.disconnect"}
             return await receive()
 
         resp_start: Message | None = None

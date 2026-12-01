@@ -288,3 +288,175 @@ def test_master_data_field_level_rbac_and_finance_rate_notifications():
             headers=pm_hdr,
             json={"customer_id": cid, "branch_id": 1, "project_code": "PRJ-INACT", "project_name": "Should Fail"},
         ).status_code == 400
+
+
+def test_cross_project_fk_isolation_unscoped_attachments_approvals_and_rotating_ip_lockout():
+    with TestClient(app) as client:
+        admin_hdr = {"Authorization": f"Bearer {_login(client, 'admin@actionbuilders.ae', 'Admin@123').json()['access_token']}"}
+        pm_a = client.post(
+            "/api/org/users",
+            headers=admin_hdr,
+            json={"email": "pma.cross@actionbuilders.ae", "full_name": "PM A", "password": "Strong@123", "role": "PROJECT_MANAGER"},
+        ).json()
+        pm_b = client.post(
+            "/api/org/users",
+            headers=admin_hdr,
+            json={"email": "pmb.cross@actionbuilders.ae", "full_name": "PM B", "password": "Strong@123", "role": "PROJECT_MANAGER"},
+        ).json()
+        eng = client.post(
+            "/api/org/users",
+            headers=admin_hdr,
+            json={"email": "eng.cross@actionbuilders.ae", "full_name": "Eng Cross", "password": "Strong@123", "role": "SITE_ENGINEER"},
+        ).json()
+        fin = client.post(
+            "/api/org/users",
+            headers=admin_hdr,
+            json={"email": "fin.cross@actionbuilders.ae", "full_name": "Fin Cross", "password": "Strong@123", "role": "FINANCE"},
+        ).json()
+        _ = fin  # ensure Finance account created cleanly
+
+        pm_a_hdr = {"Authorization": f"Bearer {_login(client, 'pma.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
+        pm_b_hdr = {"Authorization": f"Bearer {_login(client, 'pmb.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
+        eng_hdr = {"Authorization": f"Bearer {_login(client, 'eng.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
+        fin_hdr = {"Authorization": f"Bearer {_login(client, 'fin.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
+
+        cust = client.post("/api/org/customers", headers=admin_hdr, json={"customer_code": "C-XPRJ-1", "legal_name": "Cross Client"}).json()
+        proj_a = client.post(
+            "/api/org/projects",
+            headers=pm_a_hdr,
+            json={"customer_id": cust["customer_id"], "branch_id": 1, "project_code": "XPRJ-A", "project_name": "Project A"},
+        ).json()
+        proj_b = client.post(
+            "/api/org/projects",
+            headers=pm_b_hdr,
+            json={"customer_id": cust["customer_id"], "branch_id": 1, "project_code": "XPRJ-B", "project_name": "Project B"},
+        ).json()
+        pa_id, pb_id = proj_a["project_id"], proj_b["project_id"]
+
+        # Create activities & BOQs on A and B so each project generates an ApprovalRequest
+        act_a = client.post("/api/stage12/activities", headers=pm_a_hdr, json={"project_id": pa_id, "activity_code": "ACT-A", "name": "Act A"}).json()
+        act_b = client.post("/api/stage12/activities", headers=pm_b_hdr, json={"project_id": pb_id, "activity_code": "ACT-B", "name": "Act B"}).json()
+
+        boq_a = client.post(
+            "/api/stage12/boqs",
+            headers=pm_a_hdr,
+            json={
+                "project_id": pa_id,
+                "revision_no": 1,
+                "title": "BOQ A",
+                "items": [{"item_no": "1", "cost_type": "LABOUR", "description": "A", "quantity": 1, "uom": "Hrs", "rate": 10, "sell_rate": 15}],
+            },
+        ).json()
+        boq_b = client.post(
+            "/api/stage12/boqs",
+            headers=pm_b_hdr,
+            json={
+                "project_id": pb_id,
+                "revision_no": 1,
+                "title": "BOQ B",
+                "items": [{"item_no": "1", "cost_type": "LABOUR", "description": "B", "quantity": 1, "uom": "Hrs", "rate": 10, "sell_rate": 15}],
+            },
+        ).json()
+
+        # Cross-project parent activity & work order & progress/inspection mismatches must return 400
+        assert client.post(
+            "/api/stage12/activities",
+            headers=pm_a_hdr,
+            json={"project_id": pa_id, "parent_activity_id": act_b["activity_id"], "activity_code": "ACT-A2", "name": "Cross Parent"},
+        ).status_code == 400
+        assert client.post(
+            "/api/stage34/work-orders",
+            headers=pm_a_hdr,
+            json={"project_id": pa_id, "activity_id": act_b["activity_id"], "work_order_no": "WO-X-1", "description": "Cross Act", "planned_qty": 5, "uom": "Hrs"},
+        ).status_code == 400
+
+        wo_a = client.post(
+            "/api/stage34/work-orders",
+            headers=pm_a_hdr,
+            json={"project_id": pa_id, "activity_id": act_a["activity_id"], "work_order_no": "WO-A-1", "description": "Valid A", "planned_qty": 5, "uom": "Hrs"},
+        ).json()
+        wo_b = client.post(
+            "/api/stage34/work-orders",
+            headers=pm_b_hdr,
+            json={"project_id": pb_id, "activity_id": act_b["activity_id"], "work_order_no": "WO-B-1", "description": "Valid B", "planned_qty": 5, "uom": "Hrs"},
+        ).json()
+        assert client.post(f"/api/stage34/work-orders/{wo_b['work_order_id']}/approve", headers=admin_hdr).status_code == 200
+        dp_b = client.post(
+            "/api/stage34/daily-progress",
+            headers=pm_b_hdr,
+            json={"work_order_id": wo_b["work_order_id"], "work_date": "2026-12-01", "output_qty": 1},
+        ).json()
+        # Cross-WO daily_progress in inspection rejected
+        assert client.post(
+            "/api/stage34/inspections",
+            headers=admin_hdr,
+            json={"work_order_id": wo_a["work_order_id"], "progress_id": dp_b["progress_id"], "result": "PASS"},
+        ).status_code == 400
+
+        # Governance approvals must filter out Project B approvals for PM A
+        pma_approvals = client.get("/api/v1/governance/approvals?limit=200", headers=pm_a_hdr).json()
+        pma_boq_ids = {r["entity_id"] for r in pma_approvals["requests"] if r["entity_type"] == "BOQ_REVISION"}
+        assert boq_a["boq_revision_id"] in pma_boq_ids
+        assert boq_b["boq_revision_id"] not in pma_boq_ids
+
+        # Unscoped attachment (project_id=None) must deny unrelated users
+        from pathlib import Path
+        from app.config import settings
+        from app.database import SessionLocal
+        from app.models import Attachment
+
+        up_dir = Path(settings.UPLOAD_DIR)
+        up_dir.mkdir(parents=True, exist_ok=True)
+        unscoped_file = up_dir / "unscoped_ledger_test.txt"
+        unscoped_file.write_text("12345", encoding="utf-8")
+
+        db = SessionLocal()
+        try:
+            att = Attachment(
+                project_id=None,
+                entity_type="FINANCE_DOC",
+                entity_id=1,
+                storage_key="unscoped_ledger_test.txt",
+                original_filename="ledger.txt",
+                mime_type="text/plain",
+                size_bytes=5,
+                uploaded_by_id=pm_a["user_id"],
+            )
+            db.add(att)
+            db.commit()
+            db.refresh(att)
+            unscoped_att_id = att.attachment_id
+        finally:
+            db.close()
+
+        assert client.get(f"/api/v1/files/{unscoped_att_id}", headers=eng_hdr).status_code == 403
+        assert client.get(f"/api/v1/files/{unscoped_att_id}", headers=pm_a_hdr).status_code == 200
+        assert client.get(f"/api/v1/files/{unscoped_att_id}", headers=fin_hdr).status_code == 200
+
+        # Invalid clear-pdc status rejected
+        pv = client.post(
+            "/api/v1/stage56/payments",
+            headers=fin_hdr,
+            json={"pay_no": "PAY-X-1", "direction": "OUTGOING", "payment_method": "PDC", "pdc_clearance_status": "PENDING", "amount": 100},
+        ).json()
+        assert client.post(f"/api/v1/stage56/payments/{pv['payment_id']}/clear-pdc?status=INVALID", headers=fin_hdr).status_code == 400
+        assert client.post(f"/api/v1/stage56/payments/{pv['payment_id']}/clear-pdc?status=CLEARED", headers=fin_hdr).status_code == 200
+
+        # Distributed / rotating-IP brute-force locks target email bucket across distinct IPs
+        from fastapi import HTTPException
+        import pytest
+        from app.services.auth import check_login_rate_limit, record_login_failure
+
+        db = SessionLocal()
+        try:
+            for idx in range(15):
+                locked = record_login_failure(db, f"203.0.113.{10 + idx}", "pmb.cross@actionbuilders.ae")
+                assert locked is (idx == 14)
+            with pytest.raises(HTTPException) as exc_info:
+                check_login_rate_limit(db, "198.51.100.77", "pmb.cross@actionbuilders.ae")
+            assert exc_info.value.status_code == 429
+        finally:
+            db.close()
+
+        r_dist_locked = _login(client, "pmb.cross@actionbuilders.ae", "Strong@123")
+        assert r_dist_locked.status_code == 429

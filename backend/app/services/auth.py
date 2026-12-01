@@ -112,14 +112,15 @@ def extract_client_ip(request: Request) -> str:
     return request.client.host if request.client and request.client.host else "unknown"
 
 
-def _rate_keys(ip: str, email: str) -> tuple[str, str]:
-    return f"ip_email:{ip}:{email.strip().lower()}", f"ip:{ip}"
+def _rate_keys(ip: str, email: str) -> tuple[str, str, str]:
+    clean_email = email.strip().lower()
+    return f"ip_email:{ip}:{clean_email}", f"ip:{ip}", f"email:{clean_email}"
 
 
 def check_login_rate_limit(db: Session, ip: str, email: str):
     now = datetime.utcnow()
-    ip_email_key, ip_key = _rate_keys(ip, email)
-    for key in (ip_email_key, ip_key):
+    ip_email_key, ip_key, email_key = _rate_keys(ip, email)
+    for key in (ip_email_key, ip_key, email_key):
         rec = db.execute(select(LoginAttempt).where(LoginAttempt.rate_key == key)).scalar_one_or_none()
         if rec and rec.locked_until and rec.locked_until > now:
             secs = max(1, int((rec.locked_until - now).total_seconds()))
@@ -150,16 +151,18 @@ def _bump_bucket(db: Session, key: str, limit: int, window_minutes: int, now: da
 
 def record_login_failure(db: Session, ip: str, email: str) -> bool:
     now = datetime.utcnow()
-    ip_email_key, ip_key = _rate_keys(ip, email)
-    locked_email = _bump_bucket(db, ip_email_key, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_WINDOW_MINUTES, now)
+    ip_email_key, ip_key, email_key = _rate_keys(ip, email)
+    locked_email_ip = _bump_bucket(db, ip_email_key, settings.LOGIN_MAX_ATTEMPTS, settings.LOGIN_WINDOW_MINUTES, now)
     locked_ip = _bump_bucket(db, ip_key, settings.LOGIN_MAX_ATTEMPTS * 4, settings.LOGIN_WINDOW_MINUTES, now)
+    locked_acct = _bump_bucket(db, email_key, settings.LOGIN_MAX_ATTEMPTS * 3, settings.LOGIN_WINDOW_MINUTES * 3, now)
     db.commit()
-    return locked_email or locked_ip
+    return locked_email_ip or locked_ip or locked_acct
 
 
 def clear_login_failures(db: Session, ip: str, email: str):
-    ip_email_key, _ = _rate_keys(ip, email)
-    rec = db.execute(select(LoginAttempt).where(LoginAttempt.rate_key == ip_email_key)).scalar_one_or_none()
-    if rec:
-        db.delete(rec)
-        db.commit()
+    ip_email_key, _, email_key = _rate_keys(ip, email)
+    for key in (ip_email_key, email_key):
+        rec = db.execute(select(LoginAttempt).where(LoginAttempt.rate_key == key)).scalar_one_or_none()
+        if rec:
+            db.delete(rec)
+    db.commit()

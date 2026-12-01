@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import (
+    Activity,
     Attachment,
+    BoqItem,
+    BoqRevision,
     Branch,
     DailyProgress,
     Employee,
@@ -17,6 +20,7 @@ from app.models import (
     Inspection,
     Material,
     PurchaseOrder,
+    Site,
     StockLedger,
     StorageLocation,
     User,
@@ -236,6 +240,18 @@ def list_grns(
     )
 
 
+def _validate_location_for_project(
+    db: Session, location_id: int, project_id: int, label: str
+) -> StorageLocation:
+    loc = db.get(StorageLocation, location_id)
+    if not loc:
+        raise HTTPException(status_code=404, detail=f"{label} storage location not found")
+    wh = db.get(Warehouse, loc.warehouse_id)
+    if not wh or (wh.project_id is not None and wh.project_id != project_id):
+        raise HTTPException(status_code=400, detail=f"{label} storage location does not belong to target project")
+    return loc
+
+
 @router.post("/grns")
 def post_grn(
     payload: CreateGrnIn,
@@ -246,6 +262,11 @@ def post_grn(
     if not po or po.status not in ("ISSUED", "PARTIALLY_RECEIVED"):
         raise HTTPException(status_code=400, detail="GRN can only be posted against an ISSUED LPO.")
     ensure_project_editable(db, po.project_id, actor)
+    wh = db.get(Warehouse, payload.warehouse_id)
+    if not wh:
+        raise HTTPException(status_code=404, detail="Target warehouse not found")
+    if wh.project_id is not None and wh.project_id != po.project_id:
+        raise HTTPException(status_code=400, detail="Target warehouse belongs to a different project")
     _validate_attachment_project(db, payload.photo_ref, po.project_id)
     if not payload.delivery_note_no.strip():
         raise HTTPException(status_code=400, detail="Delivery Note No is mandatory for Stage 3 inspection.")
@@ -332,6 +353,8 @@ def transfer_stock(
 ):
     ensure_project_editable(db, payload.project_id, actor)
     ensure_active_master(db, Material, payload.material_id, "Material")
+    _validate_location_for_project(db, payload.from_location_id, payload.project_id, "Source")
+    _validate_location_for_project(db, payload.to_location_id, payload.project_id, "Destination")
     db.add(StockLedger(material_id=payload.material_id, location_id=payload.from_location_id, project_id=payload.project_id, qty_delta=-abs(payload.qty), txn_type="TRANSFER_DISPATCH", source_doc_ref=payload.source_doc_ref))
     db.add(StockLedger(material_id=payload.material_id, location_id=payload.to_location_id, project_id=payload.project_id, qty_delta=abs(payload.qty), txn_type="TRANSFER_ACCEPT", source_doc_ref=payload.source_doc_ref))
     db.flush()
@@ -369,6 +392,7 @@ def issue_material_to_work_order(
 ):
     ensure_project_editable(db, payload.project_id, actor)
     ensure_active_master(db, Material, payload.material_id, "Material")
+    _validate_location_for_project(db, payload.from_location_id, payload.project_id, "Source")
     wo = db.get(WorkOrder, payload.work_order_id)
     if not wo or wo.project_id != payload.project_id:
         raise HTTPException(status_code=404, detail="Work Order not found for this project")
@@ -509,6 +533,18 @@ def create_work_order(
     actor: User = Depends(require_roles("SITE_ENGINEER", "ESTIMATOR_QS", "PROJECT_MANAGER")),
 ):
     ensure_project_editable(db, payload.project_id, actor)
+    act = db.get(Activity, payload.activity_id)
+    if not act or act.project_id != payload.project_id:
+        raise HTTPException(status_code=400, detail="Activity does not belong to target project")
+    if payload.site_id is not None:
+        site = db.get(Site, payload.site_id)
+        if not site or site.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="Site does not belong to target project")
+    if payload.boq_item_id is not None:
+        bi = db.get(BoqItem, payload.boq_item_id)
+        rev = db.get(BoqRevision, bi.boq_revision_id) if bi else None
+        if not rev or rev.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="BOQ Item does not belong to target project")
     wo = WorkOrder(**payload.model_dump(), created_by_id=actor.user_id, status="DRAFT")
     db.add(wo)
     db.flush()
@@ -556,6 +592,9 @@ def create_assignment(
 ):
     ensure_project_editable(db, payload.project_id, actor)
     ensure_active_master(db, Employee, payload.employee_id, "Employee")
+    wo = db.get(WorkOrder, payload.work_order_id)
+    if not wo or wo.project_id != payload.project_id:
+        raise HTTPException(status_code=400, detail="Work Order does not belong to target project")
     if payload.end_at_utc <= payload.start_at_utc:
         raise HTTPException(status_code=400, detail="End timestamp must be after Start timestamp")
 
@@ -678,6 +717,8 @@ def record_inspection(
     dp = db.get(DailyProgress, payload.progress_id)
     if not wo or not dp:
         raise HTTPException(status_code=404, detail="Work Order or Daily Progress not found")
+    if dp.work_order_id != wo.work_order_id:
+        raise HTTPException(status_code=400, detail="Daily Progress entry does not belong to Work Order")
     ensure_project_editable(db, wo.project_id, actor)
 
     insp = Inspection(**payload.model_dump(), inspector_id=actor.user_id)

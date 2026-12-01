@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import secrets
 import shutil
 from alembic import command
 from alembic.config import Config
@@ -15,6 +16,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 # Must run before importing app.config / app.main
 os.environ["DATABASE_URL"] = TEST_DB_URL
 os.environ["APP_ENV"] = "testing"
+os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(48))
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["AUTO_CREATE_TABLES"] = "false"
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)

@@ -3,6 +3,7 @@ from app.models.core import (
     Branch,
     Company,
     Customer,
+    HttpMetricCounter,
     LoginAttempt,
     Project,
     ProjectMember,
@@ -54,7 +55,7 @@ from app.models.governance import (
 )
 
 __all__ = [
-    "ApiRateLimit", "Company", "Branch", "Customer", "User", "LoginAttempt", "Project", "ProjectMember", "Site", "Warehouse", "StorageLocation",
+    "ApiRateLimit", "HttpMetricCounter", "Company", "Branch", "Customer", "User", "LoginAttempt", "Project", "ProjectMember", "Site", "Warehouse", "StorageLocation",
     "Activity", "BoqRevision", "BoqItem", "Material", "MaterialRequirement",
     "Supplier", "PurchaseRequisition", "PurchaseRequisitionItem", "SupplierQuote", "PurchaseOrder", "PurchaseOrderItem", "Grn", "GrnItem", "StockLedger",
     "Employee", "WorkOrder", "EmployeeAssignment", "DailyProgress", "Inspection",

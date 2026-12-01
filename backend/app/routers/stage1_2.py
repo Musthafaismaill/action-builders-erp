@@ -144,6 +144,10 @@ def _apply_boq_items(db: Session, rev: BoqRevision, items: list[BoqItemIn]):
     for it in items:
         if it.material_id:
             ensure_active_master(db, Material, it.material_id, "Material")
+        if it.activity_id:
+            act = db.get(Activity, it.activity_id)
+            if not act or act.project_id != rev.project_id:
+                raise HTTPException(status_code=400, detail="BOQ item activity does not belong to target project")
         amt = it.quantity * it.rate
         samt = it.quantity * it.sell_rate
         if it.cost_type == "MATERIAL":
@@ -306,6 +310,14 @@ def create_activity(
     actor: User = Depends(require_roles("ESTIMATOR_QS", "PROJECT_MANAGER")),
 ):
     ensure_project_editable(db, payload.project_id, actor)
+    if payload.parent_activity_id is not None:
+        parent = db.get(Activity, payload.parent_activity_id)
+        if not parent or parent.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="Parent activity does not belong to target project")
+    if payload.depends_on_activity_id is not None:
+        dep = db.get(Activity, payload.depends_on_activity_id)
+        if not dep or dep.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="Dependency activity does not belong to target project")
     act = Activity(**payload.model_dump())
     db.add(act)
     db.flush()
@@ -848,6 +860,11 @@ def create_lpo(
     sup = ensure_active_master(db, Supplier, payload.supplier_id, "Supplier", status_attr="approval_status")
     if sup.trn_status == "REJECTED":
         raise HTTPException(status_code=400, detail=f"Supplier '{sup.legal_name}' has REJECTED TRN status.")
+    pr: PurchaseRequisition | None = None
+    if payload.pr_id is not None:
+        pr = db.get(PurchaseRequisition, payload.pr_id)
+        if not pr or pr.project_id != payload.project_id:
+            raise HTTPException(status_code=400, detail="Purchase Requisition does not belong to target project")
     sub = 0.0
     po = PurchaseOrder(
         supplier_id=payload.supplier_id,
@@ -876,10 +893,8 @@ def create_lpo(
     po.total_amount = round(sub + po.vat_amount, 2)
     db.add(po)
     db.flush()
-    if payload.pr_id:
-        pr = db.get(PurchaseRequisition, payload.pr_id)
-        if pr:
-            pr.status = "ORDERED"
+    if pr is not None:
+        pr.status = "ORDERED"
     create_approval_request(db, "PURCHASE_ORDER", po.po_id, "LPO_APPROVAL", "MANAGEMENT_APPROVAL")
     record_audit_event(db, actor.user_id, "CREATE_LPO", "PURCHASE_ORDER", po.po_id, None, po)
     db.commit()

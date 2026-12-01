@@ -9,7 +9,7 @@ from app.database import get_db
 from app.models import Attachment, User
 from app.services.audit import record_audit_event
 from app.services.auth import get_current_user
-from app.services.workflow import ensure_project_access, ensure_project_editable
+from app.services.workflow import GLOBAL_PROJECT_ROLES, ensure_project_access, ensure_project_editable
 
 router = APIRouter(prefix="/files", tags=["Attachments"])
 
@@ -92,6 +92,8 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db), user:
         raise HTTPException(status_code=404, detail="Attachment not found")
     if att.project_id is not None:
         ensure_project_access(db, user, att.project_id)
+    elif user.role not in GLOBAL_PROJECT_ROLES and att.uploaded_by_id != user.user_id:
+        raise HTTPException(status_code=403, detail="Access denied to unscoped attachment")
 
     upload_root = Path(settings.UPLOAD_DIR).resolve()
     target = (upload_root / att.storage_key).resolve()

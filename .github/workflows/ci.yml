@@ -48,7 +48,9 @@ jobs:
           DATABASE_URL: postgresql+psycopg://abc_erp:abc_erp_password@localhost:5432/action_builders_erp_test
           APP_ENV: testing
           AUTO_CREATE_TABLES: "false"
-        run: python -m pytest -v --cov=app --cov-report=term-missing
+        run: |
+          export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          python -m pytest -v --cov=app --cov-report=term-missing
 
   frontend-qa:
     runs-on: ubuntu-latest

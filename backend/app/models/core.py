@@ -136,3 +136,15 @@ class ApiRateLimit(Base):
     bucket_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     request_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     window_started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HttpMetricCounter(Base):
+    __tablename__ = "http_metric_counter"
+
+    metric_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    metric_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    path: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    label: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    int_value: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    float_value: Mapped[float] = mapped_column(default=0.0, nullable=False)

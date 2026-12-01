@@ -79,3 +79,65 @@ def test_require_idempotency_keys_flag(monkeypatch):
         missing = client.post("/api/v1/org/branches", headers=headers, json={"branch_code": "IDEM-03", "name": "No Key"})
         assert missing.status_code == 400
         assert "Idempotency-Key" in missing.json()["detail"]
+
+
+def test_idempotency_accepts_base64_keys_and_enforces_streaming_size_limit(monkeypatch):
+    import asyncio
+    import jwt
+
+    from app.middleware.idempotency import IdempotencyMiddleware
+
+    with TestClient(app) as client:
+        headers = {
+            **_login(client, "admin@actionbuilders.ae", "Admin@123"),
+            "Idempotency-Key": "b64+key/with~padding==",
+        }
+        payload = {"branch_code": "IDEM-B64", "name": "Base64 Key Branch"}
+        r1 = client.post("/api/v1/org/branches", headers=headers, json=payload)
+        assert r1.status_code == 200, r1.text
+        r2 = client.post("/api/v1/org/branches", headers=headers, json=payload)
+        assert r2.status_code == 200
+        assert r2.headers.get("x-idempotent-replayed") == "true"
+
+    # Verify standalone IdempotencyMiddleware caps oversized chunked body directly (413)
+    async def run_oversized_check():
+        token = jwt.encode(
+            {"sub": "1", "email": "admin@actionbuilders.ae", "role": "ADMIN", "tv": 1},
+            settings.JWT_SECRET,
+            algorithm="HS256",
+        )
+        sent_messages: list[dict] = []
+
+        async def downstream(scope, receive, send):
+            raise AssertionError("Downstream should not be invoked for oversized stream")
+
+        mw = IdempotencyMiddleware(downstream)
+        big_chunk = b"x" * 2048
+        msgs = iter(
+            [
+                {"type": "http.request", "body": big_chunk, "more_body": True},
+                {"type": "http.request", "body": b"", "more_body": False},
+            ]
+        )
+
+        async def receive():
+            return next(msgs)
+
+        async def send(msg):
+            sent_messages.append(msg)
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/org/branches",
+            "headers": [
+                (b"authorization", f"Bearer {token}".encode("latin-1")),
+                (b"idempotency-key", b"stream-limit-check-001"),
+            ],
+        }
+        await mw(scope, receive, send)
+        return sent_messages
+
+    monkeypatch.setattr(settings, "MAX_JSON_BODY_MB", 0)
+    out = asyncio.run(run_oversized_check())
+    assert out[0]["status"] == 413

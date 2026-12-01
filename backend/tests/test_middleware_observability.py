@@ -88,3 +88,81 @@ def test_global_rate_limiting_returns_429(monkeypatch):
         assert blocked.status_code == 429
         assert int(blocked.headers.get("retry-after", "0")) >= 1
         assert "Rate limit exceeded" in blocked.json()["detail"]
+
+        # Trailing-slash health & readiness endpoints must stay rate-limit exempt
+        for exempt_path in ("/api/v1/health/", "/api/v1/health/ready/"):
+            res = client.get(exempt_path)
+            assert res.status_code == 200
+            assert res.headers.get("x-ratelimit-limit") is None
+
+
+def test_observability_db_metrics_redaction_and_cardinality():
+    import json
+    import logging
+
+    from app.middleware.observability import JsonLogFormatter, MetricsRegistry, _normalize_path
+
+    # 1. Cross-worker metric visibility via shared PostgreSQL storage
+    with TestClient(app) as client:
+        assert client.get("/api/v1/health").status_code == 200
+        # Simulate an unmatched scanner 404 path (cardinality must collapse)
+        assert client.get("/api/v1/scanner-probe-xyz-999/../../etc/passwd").status_code == 404
+
+    fresh_worker_registry = MetricsRegistry()
+    prom = fresh_worker_registry.render_prometheus(True)
+    assert 'path="/api/v1/health"' in prom
+    assert 'path="/{unmatched}"' in prom
+    assert "scanner-probe-xyz-999" not in prom
+
+    assert _normalize_path({"path": "/api/v1/projects/550e8400-e29b-41d4-a716-446655440000/boqs"}) == "/api/v1/projects/{id}/boqs"
+    assert _normalize_path({"path": "/api/v1/projects/PRJ-2026-01/items"}) == "/api/v1/projects/{id}/items"
+
+    # 2. JsonLogFormatter redacts opaque Bearer tokens + tracebacks and never trusts X-User-ID
+    formatter = JsonLogFormatter()
+    try:
+        raise ValueError("Failed call with header Authorization: Bearer opaque-secret-token_99")
+    except ValueError as exc:
+        rec = logging.LogRecord(
+            name="abc_erp.http",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="Header was Bearer short_secret_123",
+            args=(),
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+        parsed = json.loads(formatter.format(rec))
+    assert parsed["user_id"] == "anonymous"
+    assert "short_secret_123" not in parsed["message"]
+    assert "opaque-secret-token_99" not in parsed["exception"]
+    assert "Bearer [REDACTED]" in parsed["message"]
+    assert "Bearer [REDACTED]" in parsed["exception"]
+
+
+def test_access_log_records_verified_user_id_and_ignores_spoofed_header():
+    import json
+    import logging
+
+    from app.middleware.observability import JsonLogFormatter
+
+    captured: list[logging.LogRecord] = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
+    http_logger = logging.getLogger("abc_erp.http")
+    handler = _ListHandler()
+    http_logger.addHandler(handler)
+    try:
+        with TestClient(app) as client:
+            hdr = _login_admin(client)
+            res = client.get("/api/v1/org/branches", headers={**hdr, "X-User-ID": "999999"})
+            assert res.status_code == 200
+    finally:
+        http_logger.removeHandler(handler)
+
+    auth_records = [r for r in captured if getattr(r, "path", None) == "/api/v1/org/branches"]
+    assert auth_records
+    assert getattr(auth_records[-1], "user_id", None) == 1
+    assert json.loads(JsonLogFormatter().format(auth_records[-1]))["user_id"] == 1

@@ -69,20 +69,34 @@ def consume_rate_limit_slot(bucket_key: str, tier: str, limit: int, window_secon
         db.close()
 
 
-def resolve_tier_and_limit(method: str, path: str) -> tuple[str, int] | None:
-    if method == "OPTIONS":
-        return None
-    if path in {
+_EXEMPT_RATE_LIMIT_PATHS = frozenset(
+    {
+        "/health",
+        "/health/ready",
         "/api/health",
         "/api/health/ready",
         "/api/v1/health",
         "/api/v1/health/ready",
         "/metrics",
         "/docs",
+        "/docs/oauth2-redirect",
+        "/api/v1/docs",
+        "/api/v1/docs/oauth2-redirect",
+        "/redoc",
+        "/api/v1/redoc",
         "/openapi.json",
-    } or path.startswith("/docs/"):
+        "/api/v1/openapi.json",
+    }
+)
+
+
+def resolve_tier_and_limit(method: str, path: str) -> tuple[str, int] | None:
+    if method == "OPTIONS":
         return None
-    if path in {"/api/files/upload", "/api/v1/files/upload"} and method == "POST":
+    normalized = path.rstrip("/") or "/"
+    if normalized in _EXEMPT_RATE_LIMIT_PATHS:
+        return None
+    if normalized in {"/api/files/upload", "/api/v1/files/upload"} and method == "POST":
         return "upload", settings.RATE_LIMIT_UPLOAD_PER_MIN
     if method in {"POST", "PUT", "PATCH", "DELETE"}:
         return "write", settings.RATE_LIMIT_WRITE_PER_MIN
