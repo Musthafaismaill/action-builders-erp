@@ -1,12 +1,13 @@
-from datetime import date, datetime
+from datetime import datetime
 from fastapi.testclient import TestClient
 from app.main import app
+from tests.conftest import TEST_ADMIN_PASSWORD
 
 
 def test_full_6_stage_construction_workflow():
     with TestClient(app) as client:
         # Login as Admin
-        r = client.post("/api/org/login", json={"email": "admin@actionbuilders.ae", "password": "Admin@123"})
+        r = client.post("/api/org/login", json={"email": "admin@actionbuilders.ae", "password": TEST_ADMIN_PASSWORD})
         assert r.status_code == 200, r.text
         token = r.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}

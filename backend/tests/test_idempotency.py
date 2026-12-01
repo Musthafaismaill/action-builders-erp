@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.main import app
+from tests.conftest import TEST_ADMIN_PASSWORD
 
 
 def _login(client: TestClient, email: str, password: str) -> dict[str, str]:
@@ -12,7 +13,7 @@ def _login(client: TestClient, email: str, password: str) -> dict[str, str]:
 
 def test_idempotency_key_replays_response_without_duplicating():
     with TestClient(app) as client:
-        headers = {**_login(client, "admin@actionbuilders.ae", "Admin@123"), "Idempotency-Key": "branch-create-001"}
+        headers = {**_login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD), "Idempotency-Key": "branch-create-001"}
         payload = {"branch_code": "IDEM-01", "name": "Idempotent Branch"}
 
         r1 = client.post("/api/v1/org/branches", headers=headers, json=payload)
@@ -28,7 +29,7 @@ def test_idempotency_key_replays_response_without_duplicating():
 
 def test_idempotency_key_payload_mismatch_rejected():
     with TestClient(app) as client:
-        headers = {**_login(client, "admin@actionbuilders.ae", "Admin@123"), "Idempotency-Key": "branch-mismatch-002"}
+        headers = {**_login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD), "Idempotency-Key": "branch-mismatch-002"}
         r1 = client.post("/api/v1/org/branches", headers=headers, json={"branch_code": "IDEM-02", "name": "Branch A"})
         assert r1.status_code == 200, r1.text
 
@@ -39,7 +40,7 @@ def test_idempotency_key_payload_mismatch_rejected():
 
 def test_idempotency_key_isolated_across_users():
     with TestClient(app) as client:
-        admin_hdr = _login(client, "admin@actionbuilders.ae", "Admin@123")
+        admin_hdr = _login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD)
         client.post(
             "/api/v1/org/users",
             headers=admin_hdr,
@@ -75,7 +76,7 @@ def test_idempotency_key_isolated_across_users():
 def test_require_idempotency_keys_flag(monkeypatch):
     monkeypatch.setattr(settings, "REQUIRE_IDEMPOTENCY_KEYS", True)
     with TestClient(app) as client:
-        headers = _login(client, "admin@actionbuilders.ae", "Admin@123")
+        headers = _login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD)
         missing = client.post("/api/v1/org/branches", headers=headers, json={"branch_code": "IDEM-03", "name": "No Key"})
         assert missing.status_code == 400
         assert "Idempotency-Key" in missing.json()["detail"]
@@ -89,7 +90,7 @@ def test_idempotency_accepts_base64_keys_and_enforces_streaming_size_limit(monke
 
     with TestClient(app) as client:
         headers = {
-            **_login(client, "admin@actionbuilders.ae", "Admin@123"),
+            **_login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD),
             "Idempotency-Key": "b64+key/with~padding==",
         }
         payload = {"branch_code": "IDEM-B64", "name": "Base64 Key Branch"}

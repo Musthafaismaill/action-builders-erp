@@ -13,10 +13,13 @@ TEST_DB_URL = f"postgresql+psycopg://abc_erp:abc_erp_password@localhost:5432/{TE
 TEST_UPLOAD_DIR = Path("./test_uploads")
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
+TEST_ADMIN_PASSWORD = os.environ.get("INITIAL_ADMIN_PASSWORD") or f"Test!{secrets.token_urlsafe(18)}9a"
+
 # Must run before importing app.config / app.main
 os.environ["DATABASE_URL"] = TEST_DB_URL
 os.environ["APP_ENV"] = "testing"
 os.environ.setdefault("JWT_SECRET", secrets.token_urlsafe(48))
+os.environ["INITIAL_ADMIN_PASSWORD"] = TEST_ADMIN_PASSWORD
 os.environ["SEED_DEMO_DATA"] = "true"
 os.environ["AUTO_CREATE_TABLES"] = "false"
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOAD_DIR)

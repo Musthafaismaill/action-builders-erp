@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import posixpath
 import random
+import re
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -69,32 +71,43 @@ def consume_rate_limit_slot(bucket_key: str, tier: str, limit: int, window_secon
         db.close()
 
 
-_EXEMPT_RATE_LIMIT_PATHS = frozenset(
-    {
-        "/health",
-        "/health/ready",
-        "/api/health",
-        "/api/health/ready",
-        "/api/v1/health",
-        "/api/v1/health/ready",
-        "/metrics",
-        "/docs",
-        "/docs/oauth2-redirect",
-        "/api/v1/docs",
-        "/api/v1/docs/oauth2-redirect",
-        "/redoc",
-        "/api/v1/redoc",
-        "/openapi.json",
-        "/api/v1/openapi.json",
-    }
+_EXEMPT_PATH_PREFIXES = (
+    "/health",
+    "/api/health",
+    "/api/v1/health",
+    "/metrics",
+    "/docs",
+    "/api/v1/docs",
+    "/redoc",
+    "/api/v1/redoc",
 )
+_EXEMPT_EXACT_PATHS = frozenset({"/openapi.json", "/api/v1/openapi.json"})
+
+
+def _normalize_rate_limit_path(path: str) -> str:
+    raw_clean = re.sub(r"/+", "/", (path or "/").split("?", 1)[0])
+    normalized = posixpath.normpath(raw_clean)
+    if not normalized.startswith("/"):
+        normalized = "/" + normalized
+    if normalized != "/" and normalized.endswith("/"):
+        normalized = normalized.rstrip("/")
+    return normalized
+
+
+def _is_exempt_path(normalized_path: str) -> bool:
+    if normalized_path in _EXEMPT_EXACT_PATHS:
+        return True
+    return any(
+        normalized_path == prefix or normalized_path.startswith(f"{prefix}/")
+        for prefix in _EXEMPT_PATH_PREFIXES
+    )
 
 
 def resolve_tier_and_limit(method: str, path: str) -> tuple[str, int] | None:
     if method == "OPTIONS":
         return None
-    normalized = path.rstrip("/") or "/"
-    if normalized in _EXEMPT_RATE_LIMIT_PATHS:
+    normalized = _normalize_rate_limit_path(path)
+    if _is_exempt_path(normalized):
         return None
     if normalized in {"/api/files/upload", "/api/v1/files/upload"} and method == "POST":
         return "upload", settings.RATE_LIMIT_UPLOAD_PER_MIN

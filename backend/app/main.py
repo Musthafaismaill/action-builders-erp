@@ -80,6 +80,22 @@ def _check_upload_dir_writable() -> bool:
         return False
 
 
+def _health_payload() -> dict[str, str]:
+    return {"status": "ok", "version": "v1", "product": settings.APP_NAME}
+
+
+def _readiness_response(db: Session) -> JSONResponse:
+    db_ok = _check_database_ready(db)
+    uploads_ok = _check_upload_dir_writable()
+    ready = db_ok and uploads_ok
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "database": "ok" if db_ok else "error",
+        "uploads_dir": "ok" if uploads_ok else "error",
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
 def _mount_domain_routers(prefix: str, *, include_in_schema: bool) -> APIRouter:
     api_router = APIRouter(prefix=prefix, include_in_schema=include_in_schema)
     api_router.include_router(auth_org.router)
@@ -91,25 +107,27 @@ def _mount_domain_routers(prefix: str, *, include_in_schema: bool) -> APIRouter:
 
     @api_router.get("/health", tags=["System"])
     def health():
-        return {"status": "ok", "version": "v1", "product": settings.APP_NAME}
+        return _health_payload()
 
     @api_router.get("/health/ready", tags=["System"])
     def readiness(db: Session = Depends(get_db)):
-        db_ok = _check_database_ready(db)
-        uploads_ok = _check_upload_dir_writable()
-        ready = db_ok and uploads_ok
-        payload = {
-            "status": "ready" if ready else "not_ready",
-            "database": "ok" if db_ok else "error",
-            "uploads_dir": "ok" if uploads_ok else "error",
-        }
-        return JSONResponse(status_code=200 if ready else 503, content=payload)
+        return _readiness_response(db)
 
     return api_router
 
 
 app.include_router(_mount_domain_routers("/api/v1", include_in_schema=True))
 app.include_router(_mount_domain_routers("/api", include_in_schema=False))
+
+
+@app.get("/health", include_in_schema=False)
+def root_health():
+    return _health_payload()
+
+
+@app.get("/health/ready", include_in_schema=False)
+def root_readiness(db: Session = Depends(get_db)):
+    return _readiness_response(db)
 
 
 @app.get("/metrics", include_in_schema=False)

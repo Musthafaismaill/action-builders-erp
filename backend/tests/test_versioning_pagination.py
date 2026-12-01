@@ -1,10 +1,11 @@
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.conftest import TEST_ADMIN_PASSWORD
 
 
 def _login_admin(client: TestClient) -> dict[str, str]:
-    res = client.post("/api/v1/org/login", json={"email": "admin@actionbuilders.ae", "password": "Admin@123"})
+    res = client.post("/api/v1/org/login", json={"email": "admin@actionbuilders.ae", "password": TEST_ADMIN_PASSWORD})
     assert res.status_code == 200, res.text
     return {"Authorization": f"Bearer {res.json()['access_token']}"}
 

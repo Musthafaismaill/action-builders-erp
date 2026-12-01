@@ -2,10 +2,11 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.main import app
+from tests.conftest import TEST_ADMIN_PASSWORD
 
 
 def _login_admin(client: TestClient) -> dict[str, str]:
-    res = client.post("/api/v1/org/login", json={"email": "admin@actionbuilders.ae", "password": "Admin@123"})
+    res = client.post("/api/v1/org/login", json={"email": "admin@actionbuilders.ae", "password": TEST_ADMIN_PASSWORD})
     assert res.status_code == 200, res.text
     return {"Authorization": f"Bearer {res.json()['access_token']}"}
 
@@ -89,11 +90,28 @@ def test_global_rate_limiting_returns_429(monkeypatch):
         assert int(blocked.headers.get("retry-after", "0")) >= 1
         assert "Rate limit exceeded" in blocked.json()["detail"]
 
-        # Trailing-slash health & readiness endpoints must stay rate-limit exempt
-        for exempt_path in ("/api/v1/health/", "/api/v1/health/ready/"):
+        # Health, readiness, and metrics endpoints (with subpath/slash variations) bypass rate limits
+        for exempt_path in (
+            "/health",
+            "/health/",
+            "/health/ready",
+            "/api/health/ready",
+            "/api/v1/health/",
+            "/api/v1/health/ready/",
+            "/metrics",
+        ):
             res = client.get(exempt_path)
-            assert res.status_code == 200
+            assert res.status_code == 200, f"{exempt_path}: {res.text}"
             assert res.headers.get("x-ratelimit-limit") is None
+
+        from app.services.rate_limit import resolve_tier_and_limit
+
+        assert resolve_tier_and_limit("GET", "/metrics/prometheus") is None
+        assert resolve_tier_and_limit("GET", "/api/v1/health/live") is None
+        assert resolve_tier_and_limit("GET", "/health-evil") is not None
+        assert resolve_tier_and_limit("GET", "/api/v1/health/../org/branches") is not None
+        assert resolve_tier_and_limit("GET", "//api/v1/health//../org/branches") is not None
+        assert client.get("/health-evil", headers=headers).status_code == 429
 
 
 def test_observability_db_metrics_redaction_and_cardinality():

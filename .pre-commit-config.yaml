@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: block-weak-defaults-and-secrets
+        name: Block weak defaults and leaked secrets
+        entry: python scripts/check-secrets.py
+        language: system
+        pass_filenames: true
+        always_run: false

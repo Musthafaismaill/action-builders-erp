@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base
 from app.main import app
 from app.seed import bootstrap_production_org
+from tests.conftest import TEST_ADMIN_PASSWORD
 
 
 def _login(client: TestClient, email: str, password: str):
@@ -33,7 +34,7 @@ def test_clean_production_bootstrap_has_zero_demo_projects():
 
 def test_lockout_token_version_rate_limit_sod_project_scope_and_uploads():
     with TestClient(app) as client:
-        admin_tok = _login(client, "admin@actionbuilders.ae", "Admin@123").json()["access_token"]
+        admin_tok = _login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD).json()["access_token"]
         admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
 
         # 1. Admin creates 2 PMs and 2 Site Engineers (weak passwords rejected)
@@ -45,18 +46,18 @@ def test_lockout_token_version_rate_limit_sod_project_scope_and_uploads():
         })
         assert weak.status_code == 400
 
-        pm1 = client.post("/api/org/users", headers=admin_hdr, json={
+        assert client.post("/api/org/users", headers=admin_hdr, json={
             "email": "pm1.sec@actionbuilders.ae", "full_name": "PM One", "password": "Strong@123", "role": "PROJECT_MANAGER"
-        }).json()
+        }).status_code == 200
         pm2 = client.post("/api/org/users", headers=admin_hdr, json={
             "email": "pm2.sec@actionbuilders.ae", "full_name": "PM Two", "password": "Strong@123", "role": "PROJECT_MANAGER"
         }).json()
         eng_in = client.post("/api/org/users", headers=admin_hdr, json={
             "email": "eng.in@actionbuilders.ae", "full_name": "Assigned Eng", "password": "Strong@123", "role": "SITE_ENGINEER"
         }).json()
-        eng_out = client.post("/api/org/users", headers=admin_hdr, json={
+        assert client.post("/api/org/users", headers=admin_hdr, json={
             "email": "eng.out@actionbuilders.ae", "full_name": "Unassigned Eng", "password": "Strong@123", "role": "SITE_ENGINEER"
-        }).json()
+        }).status_code == 200
 
         # 2. Setup customer & project by PM1 -> PM2 also assigned; Eng_in assigned; Eng_out NOT assigned
         pm1_tok = _login(client, "pm1.sec@actionbuilders.ae", "Strong@123").json()["access_token"]
@@ -180,7 +181,7 @@ def test_lockout_token_version_rate_limit_sod_project_scope_and_uploads():
 
 def test_master_data_field_level_rbac_and_finance_rate_notifications():
     with TestClient(app) as client:
-        admin_tok = _login(client, "admin@actionbuilders.ae", "Admin@123").json()["access_token"]
+        admin_tok = _login(client, "admin@actionbuilders.ae", TEST_ADMIN_PASSWORD).json()["access_token"]
         admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
 
         def mk_user(email: str, name: str, role: str):
@@ -292,28 +293,27 @@ def test_master_data_field_level_rbac_and_finance_rate_notifications():
 
 def test_cross_project_fk_isolation_unscoped_attachments_approvals_and_rotating_ip_lockout():
     with TestClient(app) as client:
-        admin_hdr = {"Authorization": f"Bearer {_login(client, 'admin@actionbuilders.ae', 'Admin@123').json()['access_token']}"}
+        admin_hdr = {"Authorization": f"Bearer {_login(client, 'admin@actionbuilders.ae', TEST_ADMIN_PASSWORD).json()['access_token']}"}
         pm_a = client.post(
             "/api/org/users",
             headers=admin_hdr,
             json={"email": "pma.cross@actionbuilders.ae", "full_name": "PM A", "password": "Strong@123", "role": "PROJECT_MANAGER"},
         ).json()
-        pm_b = client.post(
+        assert client.post(
             "/api/org/users",
             headers=admin_hdr,
             json={"email": "pmb.cross@actionbuilders.ae", "full_name": "PM B", "password": "Strong@123", "role": "PROJECT_MANAGER"},
-        ).json()
-        eng = client.post(
+        ).status_code == 200
+        assert client.post(
             "/api/org/users",
             headers=admin_hdr,
             json={"email": "eng.cross@actionbuilders.ae", "full_name": "Eng Cross", "password": "Strong@123", "role": "SITE_ENGINEER"},
-        ).json()
-        fin = client.post(
+        ).status_code == 200
+        assert client.post(
             "/api/org/users",
             headers=admin_hdr,
             json={"email": "fin.cross@actionbuilders.ae", "full_name": "Fin Cross", "password": "Strong@123", "role": "FINANCE"},
-        ).json()
-        _ = fin  # ensure Finance account created cleanly
+        ).status_code == 200
 
         pm_a_hdr = {"Authorization": f"Bearer {_login(client, 'pma.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
         pm_b_hdr = {"Authorization": f"Bearer {_login(client, 'pmb.cross@actionbuilders.ae', 'Strong@123').json()['access_token']}"}
@@ -460,3 +460,29 @@ def test_cross_project_fk_isolation_unscoped_attachments_approvals_and_rotating_
 
         r_dist_locked = _login(client, "pmb.cross@actionbuilders.ae", "Strong@123")
         assert r_dist_locked.status_code == 429
+
+        # Comprehensive 403 checks across /api/* and /api/v1/* for unauthorized project access & audit logs
+        for prefix in ("/api", "/api/v1"):
+            assert client.get(f"{prefix}/stage12/bundle?project_id={pb_id}", headers=pm_a_hdr).status_code == 403
+            assert client.get(f"{prefix}/stage34/bundle?project_id={pb_id}", headers=pm_a_hdr).status_code == 403
+            assert client.get(f"{prefix}/stage56/bundle?project_id={pb_id}", headers=pm_a_hdr).status_code == 403
+            assert client.get(f"{prefix}/stage56/closures/{pb_id}/scan", headers=pm_a_hdr).status_code == 403
+            assert client.post(
+                f"{prefix}/stage12/activities",
+                headers=pm_a_hdr,
+                json={"project_id": pb_id, "activity_code": "ACT-FORBID", "name": "Forbidden"},
+            ).status_code == 403
+            assert client.post(
+                f"{prefix}/stage34/work-orders",
+                headers=pm_a_hdr,
+                json={"project_id": pb_id, "activity_id": act_b["activity_id"], "work_order_no": "WO-FORBID", "description": "Forbidden", "planned_qty": 1, "uom": "Hrs"},
+            ).status_code == 403
+            assert client.post(
+                f"{prefix}/files/upload",
+                headers=pm_a_hdr,
+                data={"project_id": str(pb_id), "entity_type": "GRN"},
+                files={"file": ("unauth.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "image/png")},
+            ).status_code == 403
+            assert client.get(f"{prefix}/governance/audit-events", headers=pm_a_hdr).status_code == 403
+            assert client.get(f"{prefix}/governance/audit-events", headers=fin_hdr).status_code == 200
+            assert client.get(f"{prefix}/governance/audit-events", headers=admin_hdr).status_code == 200

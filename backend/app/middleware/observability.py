@@ -30,10 +30,6 @@ _BEARER_TOKEN_RE = re.compile(r"Bearer\s+[^\s\"',;]+", re.IGNORECASE)
 LATENCY_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
 
 
-def get_request_id() -> str:
-    return request_id_ctx.get()
-
-
 def set_request_user_id(user_id: int | None) -> None:
     user_id_ctx.set(user_id)
     holder = _user_id_holder_ctx.get()

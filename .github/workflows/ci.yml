@@ -43,6 +43,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest-cov==6.0.0
 
+      - name: Verify no weak defaults or leaked secrets
+        working-directory: .
+        run: python scripts/check-secrets.py
+
       - name: Run database migration & pytest suite
         env:
           DATABASE_URL: postgresql+psycopg://abc_erp:abc_erp_password@localhost:5432/action_builders_erp_test
@@ -50,6 +54,11 @@ jobs:
           AUTO_CREATE_TABLES: "false"
         run: |
           export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          export INITIAL_ADMIN_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24) + "!A9a")')"
+          if [ "${#JWT_SECRET}" -lt 32 ]; then
+            echo "JWT_SECRET must be at least 32 characters" >&2
+            exit 1
+          fi
           python -m pytest -v --cov=app --cov-report=term-missing
 
   frontend-qa:

@@ -93,7 +93,7 @@ def list_audit_events(
     response: Response,
     page: PaginationParams = Depends(),
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("ADMIN", "MANAGEMENT_APPROVER", "PROJECT_MANAGER", "FINANCE")),
+    _: User = Depends(require_roles("ADMIN", "MANAGEMENT_APPROVER", "FINANCE")),
 ):
     q = select(AuditEvent).order_by(AuditEvent.audit_id.desc())
     return paginate_select(request, response, db, q, page)

@@ -208,7 +208,7 @@ export default function HomePage() {
           const approvals = await apiFetch("/api/v1/governance/approvals");
           let audits: any[] = [];
           let auditsTotal = 0;
-          if (["ADMIN", "MANAGEMENT_APPROVER", "PROJECT_MANAGER", "FINANCE"].includes(activeRole || "")) {
+          if (["ADMIN", "MANAGEMENT_APPROVER", "FINANCE"].includes(activeRole || "")) {
             const auditRes = await apiFetch<any[] | PaginatedResponse<any>>("/api/v1/governance/audit-events?limit=50&offset=0");
             audits = unwrapList(auditRes);
             auditsTotal = Array.isArray(auditRes) ? auditRes.length : Number(auditRes?.total ?? audits.length);
